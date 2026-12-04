@@ -1,0 +1,96 @@
+services:
+  llama:
+    image: ollama/ollama:latest
+    cpus: ${F1_OLLAMA_CPUS:-2.0}
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    entrypoint: >
+      /bin/sh -c "
+      ollama serve &
+      sleep 3 &&
+      if ! ollama list | grep -q '^llama3.2'; then
+        ollama pull llama3.2;
+      fi &&
+      wait"
+
+  tts:
+    build: ./tts
+
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql://f1:${POSTGRES_PASSWORD:-f1dev}@postgres:5432/f1sim
+      F1_DISTRIBUTED_COMMANDS: "1"
+      F1_CHECKPOINT_SECRET: ${F1_CHECKPOINT_SECRET:-f1-development-checkpoint}
+    volumes:
+      - ./data:/app/data:ro
+    depends_on:
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: f1
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-f1dev}
+      POSTGRES_DB: f1sim
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U f1 -d f1sim"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  ai:
+    build: ./ai
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      OLLAMA_URL: http://llama:11434
+      F1_OLLAMA_THREADS: ${F1_OLLAMA_THREADS:-2}
+      F1_FOLLOWED_DRIVER: drv_02
+    volumes:
+      - ./data:/app/data:ro
+    depends_on:
+      - redis
+      - llama
+
+  frontend:
+    build:
+      context: ./frontend
+      target: production
+      args:
+        VITE_API_URL: http://localhost:8000
+        VITE_WS_URL: ws://localhost:8000
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+  viz3d:
+    build:
+      context: ./viz3d
+      target: production
+    ports:
+      - "3001:80"
+    depends_on:
+      - backend
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+volumes:
+  postgres_data:
+  ollama_data:
